@@ -73,6 +73,11 @@ def fetch_idx(symbol: str, period: str = "5y", interval: str = "1d") -> pd.DataF
     df = yf.Ticker(symbol).history(period=period, interval=interval, auto_adjust=False)
     if df.empty:
         raise ValueError(f"Tidak ada data untuk {symbol}")
-    df = df.rename(columns=str.lower)[COLUMNS].dropna()
-    df = df[df["volume"] > 0]  # drop suspended / no-trade days
+    df = df.rename(columns=str.lower)
+    if "dividends" not in df.columns:
+        df["dividends"] = 0.0
+    df = df[COLUMNS + ["dividends"]].dropna(subset=COLUMNS)
+    traded = df["volume"] > 0
+    df["dividends"] = df["dividends"].fillna(0.0).groupby(traded[::-1].cumsum()[::-1]).transform("sum")
+    df = df[traded]  # drop suspended / no-trade days
     return df.astype(float)

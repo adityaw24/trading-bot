@@ -3,8 +3,9 @@
 - **Bot engine (Go)** in `go-bot/`: trades crypto spot (default BTC/IDR on Indodax) via [ccxt](https://github.com/ccxt/ccxt).
 - **Dashboard (Next.js)** in `go-bot/web/`, served by a web server (local or VPS) and by a Wails desktop app. Both use the same Go API.
 - **Research and backtest (Python)** in the root folder.
+- **Indonesian stocks (IDX)**: backtest and portfolio test only (Python and dashboard), data from Yahoo Finance. The bot cannot trade stocks.
 
-> **Status.** The CLI, Python backtest, local server and dashboard have been built and run in paper mode. The Go backtest API returns the same numbers as `backtest.py` (BTC/IDR trend 2018–2022: +278.39%, 29 trades), and the manual simulation API has been tested with curl. The latest dashboard pages (Tailwind redesign, Simulasi tab, backtest replay) have not been checked in a browser yet. The desktop app, VPS deploy and **live trading have not been tested yet**. In particular, it is not verified whether ccxt works with Indodax *Trade API V2* keys. Test live with the smallest possible amount first.
+> **Status.** The CLI, Python backtest, local server and dashboard have been built and run in paper mode. The Go backtest API returns the same numbers as `backtest.py` (BTC/IDR trend 2018–2022: +278.39%, 29 trades; BBCA trend 2019→ with reinvested dividends: -10.21%, 36 trades), the Go portfolio API matches `portfolio.py` (20 stocks buy & hold +30.34%, DCA +6.79%, IHSG -2.25%), and the manual simulation API has been tested with curl. The latest dashboard pages (Tailwind redesign, Simulasi tab, backtest replay, IDX backtest, Portofolio IDX tab) have not been checked in a browser yet. The desktop app, VPS deploy and **live trading have not been tested yet**. In particular, it is not verified whether ccxt works with Indodax *Trade API V2* keys. Test live with the smallest possible amount first.
 
 ## Layout
 
@@ -13,13 +14,16 @@ go-bot/
   *.go            engine (package tradingbot): strategies, broker, state, manager, HTTP API, settings
   backtest.go     backtest for the dashboard (same rules as backtest.py)
   manual.go       manual buy/sell simulation with virtual money
+  stocks.go       IDX daily candles + dividends from Yahoo Finance
+  portfolio.go    IDX portfolio backtest for the dashboard (same rules as portfolio.py)
   cmd/bot/        CLI: one strategy in the terminal
   cmd/server/     dashboard server (local or VPS), embeds web/out
   desktop/        Wails desktop app (separate Go module), embeds web/out
   web/            Next.js + Tailwind CSS v4 dashboard (static export -> web/out)
   deploy/         systemd unit + VPS deploy scripts
   Makefile        shortcuts
-backtest.py       Python backtest (strategies ema / trend / dca)
+backtest.py       Python backtest (strategies ema / trend / dca), crypto or one IDX stock
+portfolio.py      Python IDX portfolio backtest (equal weight, bh / trend / dca)
 ```
 
 ## Strategies
@@ -80,6 +84,16 @@ python backtest.py crypto --exchange indodax --symbol BTC/IDR --timeframe 1d --b
 - If Binance is blocked on your network, use `--exchange indodax` (BTC/IDR from 2017) or `--exchange bitstamp --symbol BTC/USD`.
 - The same trend and DCA backtests are also available in the dashboard (see below), using the pair and fees from the settings.
 
+IDX stocks (see [Indonesian stocks](#indonesian-stocks-idx)):
+
+```bash
+python backtest.py idx --symbol BBCA.JK --period 10y --strategy trend --dividends reinvest
+python backtest.py idx --symbol TLKM.JK --period 10y --strategy dca --dca-amount 1000000 --dca-every 30 --dividends cash
+python portfolio.py --strategy bh --dividends cash
+python portfolio.py --strategy trend --dividends cash
+python portfolio.py --symbols BBCA,BBRI,TLKM --strategy dca --dca-amount 2000000 --dca-every 30
+```
+
 ## 2. Build
 
 Requirements: Go 1.25+ and Node.js 20+. Tailwind is a dev dependency of `web/`; if `make web` complains about `@tailwindcss/postcss`, run `cd web && npm i -D tailwindcss@4 @tailwindcss/postcss@4`. The desktop app also needs the Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`) and Xcode Command Line Tools on macOS.
@@ -118,7 +132,8 @@ The sun/moon button in the header switches between dark and light themes (saved 
 |---|---|
 | **Dashboard** | Start/stop each bot (paper or live), live status (price, position, entry, trailing stop, PnL in the pair's currency) and the bot log. |
 | **Simulasi** | Manual buy/sell with virtual money at the live exchange price (see below). |
-| **Riwayat & Grafik** | *Riwayat bot*: real trades of the bots, candlestick chart with EMA 200, buy/sell markers, stop line, cumulative PnL. *Backtest*: run trend or DCA on history, with an optional replay. |
+| **Riwayat & Grafik** | *Riwayat bot*: real trades of the bots, candlestick chart with EMA 200, buy/sell markers, stop line, cumulative PnL. *Backtest*: run trend or DCA on crypto or one IDX stock, with an optional replay. |
+| **Portofolio IDX** | Trend, DCA or buy & hold across many IDX stocks at once (equal weight), with dividends, vs buy & hold and IHSG. |
 | **Pengaturan** | Settings editor. Changed fields are highlighted until saved; API secrets are never sent back to the browser. |
 
 ### Backtest in the dashboard
@@ -130,7 +145,9 @@ The sun/moon button in the header switches between dark and light themes (saved 
 - The result shows the return vs buy & hold (trend) or vs lump sum (DCA), drawdown, win rate, best/worst trade, historical B/J markers, the profit curve and the trade list.
 - **▶ Replay** plays the backtest candle by candle: play/pause, step, 1×–20× speed, a time slider, the strategy value on the left scale, the current position and the latest trades. At the end of the replay the value matches the summary.
 
-API: `GET /api/backtest?strategy=trend|dca&start=YYYY-MM-DD&end=YYYY-MM-DD[&cash=][&dcaAmount=][&dcaEvery=]`.
+- **Saham IDX:** choose *Pasar → Saham IDX*, type a ticker (`BBCA`, `.JK` is added) and the dividend mode. Empty fields default to Rp 10,000,000 cash, or Rp 1,000,000 every 30 days for DCA. The result adds a **Dividen** card (count, total per share, received vs missed, per year, every payment) and a dividend column in the trade list.
+
+API: `GET /api/backtest?strategy=trend|dca&start=YYYY-MM-DD&end=YYYY-MM-DD[&cash=][&dcaAmount=][&dcaEvery=][&market=crypto|idx&symbol=BBCA&dividends=none|cash|reinvest&divTax=0.1]`.
 
 ### Manual simulation (Simulasi tab)
 
@@ -142,6 +159,23 @@ Trade by hand with virtual money. **It never sends orders to the exchange**, wor
 - **Reset** starts over with `PAPER_CASH` or a balance you type in.
 
 API: `GET /api/manual`, `POST /api/manual/buy {"amount":…}`, `POST /api/manual/sell {"qty":…}`, `POST /api/manual/reset {"cash":…}`.
+
+### Indonesian stocks (IDX)
+
+Backtest and portfolio test only. Indonesian retail brokers have no public trading API, so the bot cannot buy or sell stocks. Use the results as signals and place orders yourself in the broker app.
+
+- **Data:** daily candles and dividends from Yahoo Finance (ticker `XXXX.JK`, IHSG `^JKSE`). Free but unofficial: it can break or contain gaps. Prices are split-adjusted; dividends are not folded into prices. Days with zero volume (suspensions) are dropped for stocks, and a dividend on such a day moves to the next trading day.
+- **Costs:** buy 0.15%, sell 0.25% (includes the 0.1% sales tax), 1 lot = 100 shares.
+- **Dividends** (`--dividends` / dashboard *Dividen*):
+  - `none`: not counted (stocks with high dividends look much worse than they are).
+  - `cash`: kept as cash, not used for trading.
+  - `reinvest`: added to the money used for trading (trend: next entry; DCA: next buy).
+  - Paid only on shares held at the close before the ex-date, after `--div-tax` (default 10%; set 0 if you qualify for the exemption). Buy & hold and lump sum use the same mode, so the comparison is fair. Simplification: the cash arrives on the ex-date.
+- **Portfolio** (`portfolio.py`, dashboard tab *Portofolio IDX*): the money is split equally across the stocks (default: 20 large LQ45 names from around 2016, including ones that later fell hard, to reduce survivorship bias; the list is from memory, not an official 2016 index list). Trend runs per stock; DCA splits each buy and saves a stock's share until a full lot is affordable. No rebalancing. Defaults: 10 years, Rp 100,000,000, DCA Rp 2,000,000 every 30 days, dividends `cash`.
+- **Results so far (2016-12 → 2026-12, dividends as cash):** buy & hold of the 20 stocks +30.3% (+2.7%/year, max drawdown -42.6%), trend -19.2% (beat buy & hold in only 5 of 20 stocks, mostly ones that collapsed), DCA +6.8% (price -49M, dividends +65.6M), IHSG -2.3%. No strategy tested so far is worth trading on IDX.
+- The Go portfolio adds about 2.5 years of history before the start date so EMA 200 has converged; `portfolio.py` does not, so its trend numbers differ slightly (-21.1%).
+
+API: `GET /api/portfolio?strategy=bh|trend|dca[&symbols=BBCA,BBRI][&start=][&end=][&cash=][&dcaAmount=][&dcaEvery=][&dividends=][&divTax=]`, `GET /api/stocks/candles?symbol=BBCA[&start=][&end=]`.
 
 CLI examples: `./dist/bot -once`, `env STRATEGY=dca ./dist/bot`.
 
@@ -203,11 +237,12 @@ How the live bot behaves:
 | `python: command not found` | venv not active in this shell; use `.venv/bin/python` |
 | `.venv/bin/activate` error in fish | use `source .venv/bin/activate.fish` |
 | `Failed to resolve api.binance.com` | Binance is blocked by DNS on your network; use Indodax or Bitstamp data |
+| `Yahoo BBCA.JK: HTTP 401/429` or empty stock data | Yahoo refused or rate-limited the request; wait and retry, or test fewer stocks |
 | Bot uses old values after editing `.env` by hand | edits made in the dashboard apply immediately; manual edits need a stop/start |
 | Paper balance did not change after editing `PAPER_CASH` | it only applies when the paper state for that pair is first created |
 
 ## Notes
 
 - `crypto_bot.py`, `notifier.py` and `go-bot/main.go` are leftovers and can be deleted.
-- Indonesian stocks (IDX): backtest only.
+- Indonesian stocks (IDX): backtest and portfolio test only, no automated trading.
 - No strategy guarantees profit. Only trade money you can afford to lose.

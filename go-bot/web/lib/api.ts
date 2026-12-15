@@ -41,6 +41,7 @@ export type Info = {
   exchange?: string;
   timeframe?: string;
   configError?: string;
+  portfolioSymbols?: string[];
 };
 
 export type LogLine = { id: number; time: string; msg: string };
@@ -75,7 +76,10 @@ export type BacktestTrade = {
   pnl: number;
   ret: number; // fraction
   reason: string;
+  div: number;
 };
+
+export type BacktestDividend = { time: number; perShare: number; shares: number; amount: number };
 
 export type EquityPoint = { time: number; value: number };
 
@@ -106,11 +110,23 @@ export type BacktestSummary = {
   trailAtr: number;
   breakoutLen: number;
   fee: number;
+  feeSell: number;
+  lot: number;
   firstAvailable: number;
+  dividendMode: Dividends;
+  divTax: number;
+  divEvents: number;
+  divPerShare: number;
+  divReceived: number;
+  divReceivedCount: number;
 };
+
+export type Market = 'crypto' | 'idx';
+export type Dividends = 'none' | 'cash' | 'reinvest';
 
 export type BacktestResult = {
   strategy: 'trend' | 'dca';
+  market: Market;
   symbol: string;
   timeframe: string;
   timeframeMs: number;
@@ -122,6 +138,7 @@ export type BacktestResult = {
   trades: BacktestTrade[];
   equity: EquityPoint[];
   benchmark: EquityPoint[];
+  dividends: BacktestDividend[];
   summary: BacktestSummary;
 };
 
@@ -132,6 +149,81 @@ export type BacktestParams = {
   cash?: number;
   dcaAmount?: number;
   dcaEvery?: number;
+  market?: Market;
+  symbol?: string;
+  dividends?: Dividends;
+  divTax?: number;
+};
+
+export type PortfolioStrategy = 'bh' | 'trend' | 'dca';
+
+export type PortfolioStock = {
+  symbol: string;
+  return: number;
+  buyHold: number;
+  maxDrawdown: number;
+  trades: number;
+  exposure: number;
+  dividends: number;
+  divReceived: number;
+  divEvents: number;
+  invested: number;
+  value: number;
+  priceGain: number;
+  shares: number;
+  first: number;
+  last: number;
+};
+
+export type PortfolioSummary = {
+  years: number;
+  initial: number;
+  final: number;
+  return: number;
+  cagr: number;
+  maxDrawdown: number;
+  buyHoldFinal: number;
+  buyHoldReturn: number;
+  buyHoldCagr: number;
+  buyHoldMaxDrawdown: number;
+  ihsgReturn: number | null;
+  beat: number;
+  buys: number;
+  dcaAmount: number;
+  dcaEveryDays: number;
+  worstPoint: number;
+  lumpSumFinal: number;
+  lumpSumReturn: number;
+  divTotal: number;
+  feeBuy: number;
+  feeSell: number;
+  lot: number;
+};
+
+export type PortfolioResult = {
+  strategy: PortfolioStrategy;
+  dividends: Dividends;
+  divTax: number;
+  trendLen: number;
+  start: number;
+  end: number;
+  stocks: PortfolioStock[];
+  skipped: string[];
+  equity: EquityPoint[];
+  benchmark: EquityPoint[];
+  summary: PortfolioSummary;
+};
+
+export type PortfolioParams = {
+  strategy: PortfolioStrategy;
+  symbols: string[];
+  start: string;
+  end: string;
+  cash?: number;
+  dcaAmount?: number;
+  dcaEvery?: number;
+  dividends: Dividends;
+  divTax: number;
 };
 
 export type ManualTrade = {
@@ -237,7 +329,25 @@ export const api = {
     if (p.cash) q.set('cash', String(p.cash));
     if (p.dcaAmount) q.set('dcaAmount', String(p.dcaAmount));
     if (p.dcaEvery) q.set('dcaEvery', String(p.dcaEvery));
+    if (p.market) q.set('market', p.market);
+    if (p.symbol) q.set('symbol', p.symbol);
+    if (p.dividends) q.set('dividends', p.dividends);
+    if (p.divTax !== undefined) q.set('divTax', String(p.divTax));
     return req<BacktestResult>('GET', `/api/backtest?${q}`);
+  },
+  portfolio: (p: PortfolioParams) => {
+    const q = new URLSearchParams({
+      strategy: p.strategy,
+      symbols: p.symbols.join(','),
+      start: p.start,
+      end: p.end,
+      dividends: p.dividends,
+      divTax: String(p.divTax),
+    });
+    if (p.cash) q.set('cash', String(p.cash));
+    if (p.dcaAmount) q.set('dcaAmount', String(p.dcaAmount));
+    if (p.dcaEvery) q.set('dcaEvery', String(p.dcaEvery));
+    return req<PortfolioResult>('GET', `/api/portfolio?${q}`);
   },
   manual: () => req<ManualSnapshot>('GET', '/api/manual'),
   manualBuy: (amount: number) => req<ManualSnapshot>('POST', '/api/manual/buy', { amount }),

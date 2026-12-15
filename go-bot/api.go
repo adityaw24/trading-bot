@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // API is the HTTP JSON API used by the dashboard (web server and desktop app).
@@ -27,6 +28,8 @@ func NewAPI(m *Manager, token string) http.Handler {
 	a.mux.HandleFunc("GET /api/trades", a.trades)
 	a.mux.HandleFunc("GET /api/chart", a.chart)
 	a.mux.HandleFunc("GET /api/backtest", a.backtest)
+	a.mux.HandleFunc("GET /api/stocks/candles", a.stockCandles)
+	a.mux.HandleFunc("GET /api/portfolio", a.portfolio)
 	a.mux.HandleFunc("GET /api/manual", a.manualStatus)
 	a.mux.HandleFunc("POST /api/manual/{action}", a.manualAction)
 	a.mux.HandleFunc("GET /api/settings", a.getSettings)
@@ -65,7 +68,7 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 }
 
 func (a *API) info(w http.ResponseWriter, r *http.Request) {
-	resp := map[string]any{"allowLive": a.m.Options().AllowLive, "strategies": Strategies}
+	resp := map[string]any{"allowLive": a.m.Options().AllowLive, "strategies": Strategies, "portfolioSymbols": DefaultPortfolioSymbols}
 	if cfg, err := LoadConfig(a.m.Options().EnvPath, map[string]string{"STRATEGY": "trend", "TRADING_MODE": "paper"}); err == nil {
 		resp["symbol"], resp["exchange"], resp["timeframe"] = cfg.Symbol, cfg.Exchange, cfg.Timeframe
 	} else {
@@ -141,16 +144,92 @@ func (a *API) chart(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) backtest(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	req := BacktestRequest{Strategy: q.Get("strategy"), Start: q.Get("start"), End: q.Get("end")}
+	req := BacktestRequest{Strategy: q.Get("strategy"), Start: q.Get("start"), End: q.Get("end"),
+		Market: q.Get("market"), Symbol: q.Get("symbol"), Dividends: q.Get("dividends"), DivTax: 0.10}
 	req.Cash, _ = strconv.ParseFloat(q.Get("cash"), 64)
 	req.DCAAmount, _ = strconv.ParseFloat(q.Get("dcaAmount"), 64)
 	req.DCAEvery, _ = strconv.Atoi(q.Get("dcaEvery"))
+	if s := q.Get("divTax"); s != "" {
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "divTax tidak valid (contoh 0.1 = 10%)")
+			return
+		}
+		req.DivTax = v
+	}
 	res, err := a.m.Backtest(req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) portfolio(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := PortfolioRequest{Strategy: q.Get("strategy"), Start: q.Get("start"), End: q.Get("end"),
+		Dividends: q.Get("dividends"), DivTax: 0.10}
+	if s := q.Get("symbols"); s != "" {
+		req.Symbols = strings.Split(s, ",")
+	}
+	req.Cash, _ = strconv.ParseFloat(q.Get("cash"), 64)
+	req.DCAAmount, _ = strconv.ParseFloat(q.Get("dcaAmount"), 64)
+	req.DCAEvery, _ = strconv.Atoi(q.Get("dcaEvery"))
+	if s := q.Get("divTax"); s != "" {
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "divTax tidak valid (contoh 0.1 = 10%)")
+			return
+		}
+		req.DivTax = v
+	}
+	res, err := a.m.Portfolio(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) stockCandles(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	end := time.Now()
+	start := end.AddDate(-10, 0, 0)
+	var err error
+	if s := q.Get("start"); s != "" {
+		if start, err = time.Parse("2006-01-02", s); err != nil {
+			writeErr(w, http.StatusBadRequest, "tanggal start tidak valid (format YYYY-MM-DD)")
+			return
+		}
+	}
+	if s := q.Get("end"); s != "" {
+		if end, err = time.Parse("2006-01-02", s); err != nil {
+			writeErr(w, http.StatusBadRequest, "tanggal end tidak valid (format YYYY-MM-DD)")
+			return
+		}
+		end = end.AddDate(0, 0, 1)
+	}
+	if !end.After(start) {
+		writeErr(w, http.StatusBadRequest, "tanggal end harus setelah start")
+		return
+	}
+	sym, err := NormalizeStockSymbol(q.Get("symbol"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	bars, err := FetchStock(r.Context(), sym, start, end)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	divs := 0
+	for _, b := range bars {
+		if b.Dividend > 0 {
+			divs++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"symbol": sym, "dividends": divs, "bars": bars})
 }
 
 func (a *API) manualStatus(w http.ResponseWriter, r *http.Request) {

@@ -55,6 +55,50 @@ def max_drawdown(series):
     return (series / series.cummax() - 1).min()
 
 
+def div_of(row):
+    d = getattr(row, "dividends", 0.0)
+    return d if d and d == d else 0.0
+
+
+def dividend_events(rows):
+    return [(r.Index, div_of(r)) for r in rows if div_of(r) > 0]
+
+
+def buy_hold_series(rows, dividends, div_tax):
+    shares, extra, first, vals = 1.0, 0.0, rows[0].close, {}
+    for k, r in enumerate(rows):
+        d = div_of(r)
+        if k > 0 and d > 0 and dividends != "none":
+            amt = shares * d * (1 - div_tax)
+            if dividends == "reinvest":
+                shares += amt / r.close
+            else:
+                extra += amt
+        vals[r.Index] = (shares * r.close + extra) / first
+    return pd.Series(vals)
+
+
+def report_dividends(received, events, dividends, div_tax, holder="strategi"):
+    per_share = sum(d for _, d in events)
+    if dividends == "none":
+        if events:
+            print(f"\nDividen        : {len(events)} kali di periode ini, total {per_share:,.2f} per lembar"
+                  " -- TIDAK dihitung (pakai --dividends cash atau --dividends reinvest)")
+        return
+    how = "diikutkan trading (diinvestasikan ulang)" if dividends == "reinvest" else "disimpan sebagai kas, tidak diikutkan trading"
+    total = sum(d["diterima"] for d in received)
+    print(f"\nDividen        : {how}, pajak {div_tax:.0%} (buy & hold / lump sum di atas dihitung dengan cara yang sama)")
+    print(f"Pembagian      : {len(events)} kali di periode ini, total {per_share:,.2f} per lembar")
+    print(f"Diterima {holder:<6}: {total:,.0f}  ({len(received)} kali; sisanya terlewat karena tidak pegang saham)")
+    if received:
+        df = pd.DataFrame(received)
+        per_year = df.groupby(df["tanggal"].map(lambda t: t.year))["diterima"].sum()
+        print("Per tahun      : " + ", ".join(f"{y}: {v:,.0f}" for y, v in per_year.items()))
+        print("\n10 dividen terakhir yang diterima:")
+        print(df.tail(10).to_string(index=False, formatters={
+            "per_lembar": "{:,.2f}".format, "lembar": "{:,.0f}".format, "diterima": "{:,.0f}".format}))
+
+
 def years_between(a, b):
     return max((b - a).days / 365.25, 1e-9)
 
@@ -62,15 +106,15 @@ def years_between(a, b):
 # ---------------------------------------------------------------- signal strategies
 
 def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None,
-             trail_atr=None, start=None, end=None):
+             trail_atr=None, start=None, end=None, dividends="none", div_tax=0.0):
     """Long-only, all-in per trade. Signal on bar i executes at open of bar i+1.
     Stop/target checked intrabar; if both touched in one bar, stop is assumed first (conservative).
     With trail_atr, the stop ratchets up to (highest high since entry - trail_atr * ATR),
     using only information from bars already closed."""
     rows, first, last = window_rows(df, start, end)
-    cash, qty = cash0, 0.0
+    cash, qty, div_cash, trade_div = cash0, 0.0, 0.0, 0.0
     entry_price = entry_time = stop = target = highest = None
-    trades, equity, bars_in_market = [], [], 0
+    trades, equity, bars_in_market, received = [], [], 0, []
 
     def buy_qty(price):
         raw = cash / (price * (1 + fee_buy))
@@ -82,11 +126,21 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
         cost = qty * entry_price * (1 + fee_buy)
         cash += proceeds
         trades.append(dict(entry_time=entry_time, exit_time=when, entry=entry_price, exit=price,
-                           pnl=proceeds - cost, ret=proceeds / cost - 1, reason=reason))
+                           pnl=proceeds - cost, ret=proceeds / cost - 1, div=trade_div, reason=reason))
         qty = 0.0
 
     for i in range(max(first, 1), last + 1):
         bar, prev = rows[i], rows[i - 1]
+
+        d = div_of(bar)
+        if d > 0 and qty > 0 and dividends != "none":
+            amt = qty * d * (1 - div_tax)
+            if dividends == "reinvest":
+                cash += amt
+            else:
+                div_cash += amt
+            trade_div += amt
+            received.append(dict(tanggal=bar.Index, per_lembar=d, lembar=qty, diterima=amt))
 
         # 1) execute previous bar's signal at this bar's open
         if qty == 0 and prev.entry and not math.isnan(prev.atr):
@@ -94,6 +148,7 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
             if q > 0:
                 qty = q
                 cash -= qty * bar.open * (1 + fee_buy)
+                trade_div = 0.0
                 entry_price, entry_time, highest = bar.open, bar.Index, bar.open
                 stop = bar.open - sl_atr * prev.atr
                 target = bar.open + tp_atr * prev.atr if tp_atr else math.inf
@@ -114,15 +169,16 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
 
         if qty > 0:
             bars_in_market += 1
-        equity.append((bar.Index, cash + qty * bar.close))
+        equity.append((bar.Index, cash + qty * bar.close + div_cash))
 
     if qty > 0:  # close open position at last close
         close_position(rows[last].close, rows[last].Index, "end")
-        equity[-1] = (rows[last].Index, cash)
+        equity[-1] = (rows[last].Index, cash + div_cash)
 
     eq = pd.Series(dict(equity))
-    prices = pd.Series({r.Index: r.close for r in rows[max(first, 1):last + 1]})
-    return trades, eq, prices, bars_in_market / max(len(eq), 1)
+    window = rows[max(first, 1):last + 1]
+    bh = buy_hold_series(window, dividends, div_tax)
+    return trades, eq, bh, bars_in_market / max(len(eq), 1), received, dividend_events(window[1:])
 
 
 def report_signals(trades, eq, prices, exposure, cash0):
@@ -145,42 +201,56 @@ def report_signals(trades, eq, prices, exposure, cash0):
         print(f"Trade terbaik  : {max(t['ret'] for t in trades):+.2%}")
         print(f"Trade terburuk : {min(t['ret'] for t in trades):+.2%}")
         print("\n10 trade terakhir:")
-        print(pd.DataFrame(trades).tail(10).to_string(
-            index=False, formatters={"ret": "{:+.2%}".format, "pnl": "{:,.0f}".format,
+        tdf = pd.DataFrame(trades)
+        if not tdf["div"].any():
+            tdf = tdf.drop(columns="div")
+        print(tdf.tail(10).to_string(
+            index=False, formatters={"ret": "{:+.2%}".format, "pnl": "{:,.0f}".format, "div": "{:,.0f}".format,
                                      "entry": "{:,.2f}".format, "exit": "{:,.2f}".format}))
 
 
 # ---------------------------------------------------------------- DCA
 
-def simulate_dca(df, *, amount, every_days, fee, lot_size=None, start=None, end=None):
+def simulate_dca(df, *, amount, every_days, fee, lot_size=None, start=None, end=None,
+                 dividends="none", div_tax=0.0):
     rows, first, last = window_rows(df, start, end)
     rows = rows[first:last + 1]
     step = pd.Timedelta(days=every_days)
     next_buy = rows[0].Index
-    qty = invested = leftover = 0.0
+    qty = invested = leftover = spent = div_cash = 0.0
     buys = 0
-    value_curve, worst = [], 0.0
+    value_curve, worst, received = [], 0.0, []
 
     for bar in rows:
+        d = div_of(bar)
+        if d > 0 and qty > 0 and dividends != "none":
+            amt = qty * d * (1 - div_tax)
+            if dividends == "reinvest":
+                leftover += amt
+            else:
+                div_cash += amt
+            received.append(dict(tanggal=bar.Index, per_lembar=d, lembar=qty, diterima=amt))
         if bar.Index >= next_buy:
             budget = amount + leftover
             raw = budget / (bar.open * (1 + fee))
             q = math.floor(raw / lot_size) * lot_size if lot_size else raw
             leftover = budget - q * bar.open * (1 + fee)
+            spent += q * bar.open * (1 + fee)
             qty += q
             invested += amount
             buys += 1
             while next_buy <= bar.Index:  # skip missed dates (weekends / holidays)
                 next_buy += step
-        value = qty * bar.close + leftover
+        value = qty * bar.close + leftover + div_cash
         value_curve.append((bar.Index, value))
         if invested:
             worst = min(worst, value / invested - 1)
 
     final = value_curve[-1][1]
-    lump = invested * (1 - fee) * rows[-1].close / rows[0].open
+    lump_units = buy_hold_series(rows, dividends, div_tax)
+    lump = invested * (1 - fee) * rows[0].close / rows[0].open * lump_units.iloc[-1]
     yrs = years_between(rows[0].Index, rows[-1].Index)
-    avg_price = (invested - leftover) / qty if qty else float("nan")
+    avg_price = spent / qty if qty else float("nan")
 
     print(f"\nPeriode          : {rows[0].Index} -> {rows[-1].Index} ({yrs:.1f} tahun)")
     print(f"Beli tiap        : {every_days} hari x {amount:,.0f}  ({buys} kali beli)")
@@ -190,6 +260,7 @@ def simulate_dca(df, *, amount, every_days, fee, lot_size=None, start=None, end=
     print(f"Harga beli rata2 : {avg_price:,.2f}   (harga akhir {rows[-1].close:,.2f})")
     print(f"Titik terburuk   : {worst:+.2%}  (nilai vs total setoran, saat paling rugi)")
     print(f"Lump sum di awal : {lump:,.0f}  ({lump / invested - 1:+.2%}) -- semua uang dibeli di hari pertama")
+    report_dividends(received, dividend_events(rows[1:]), dividends, div_tax, holder="DCA")
 
 
 # ---------------------------------------------------------------- CLI
@@ -217,9 +288,15 @@ def main():
     # dca
     ap.add_argument("--dca-amount", type=float, default=500_000, help="dca: nominal per pembelian")
     ap.add_argument("--dca-every", type=int, default=7, help="dca: beli tiap N hari")
+    ap.add_argument("--dividends", choices=["none", "cash", "reinvest"], default="none",
+                    help="idx: none = tidak dihitung, cash = disimpan sebagai kas (tidak diikutkan trading), "
+                         "reinvest = diikutkan trading / diinvestasikan ulang")
+    ap.add_argument("--div-tax", type=float, default=0.10,
+                    help="idx: pajak dividen (default 0.10 = 10%%; 0 kalau memenuhi syarat bebas pajak)")
     a = ap.parse_args()
 
     if a.market == "crypto":
+        a.dividends = "none"
         df = fetch_crypto(a.exchange, a.symbol, a.timeframe, a.bars)
         fee = a.fee if a.fee is not None else 0.003
         fee_buy = fee_sell = fee
@@ -234,7 +311,7 @@ def main():
 
     if a.strategy == "dca":
         simulate_dca(df, amount=a.dca_amount, every_days=a.dca_every, fee=fee_buy,
-                     lot_size=lot, start=start, end=end)
+                     lot_size=lot, start=start, end=end, dividends=a.dividends, div_tax=a.div_tax)
         return
 
     if a.strategy == "ema":
@@ -247,9 +324,12 @@ def main():
         stops = dict(sl_atr=p.trail_atr, trail_atr=p.trail_atr)
     print(f"Parameter: {p}")
 
-    trades, eq, prices, exposure = simulate(data, fee_buy=fee_buy, fee_sell=fee_sell, cash0=a.cash,
-                                            lot_size=lot, start=start, end=end, **stops)
-    report_signals(trades, eq, prices, exposure, a.cash)
+    trades, eq, bh, exposure, received, events = simulate(
+        data, fee_buy=fee_buy, fee_sell=fee_sell, cash0=a.cash, lot_size=lot, start=start, end=end,
+        dividends=a.dividends, div_tax=a.div_tax, **stops)
+    report_signals(trades, eq, bh, exposure, a.cash)
+    if a.market == "idx":
+        report_dividends(received, events, a.dividends, a.div_tax)
 
 
 if __name__ == "__main__":

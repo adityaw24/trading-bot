@@ -2,7 +2,16 @@
 
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, errMsg, type BacktestResult, type BotInfo, type ChartData, type Trade } from '@/lib/api';
+import {
+  api,
+  errMsg,
+  type BacktestResult,
+  type BotInfo,
+  type ChartData,
+  type Dividends,
+  type Market,
+  type Trade,
+} from '@/lib/api';
 import { fmt, fmtMoney, fmtMoneySigned, fmtPct, fmtQty, fmtTime, pnlClass, splitSymbol } from '@/lib/format';
 import type { Marker } from './Charts';
 
@@ -27,7 +36,7 @@ export default function HistoryView({ bots }: { bots: BotInfo[] }) {
           <p className="m-0 mt-1 text-sm text-muted">
             {view === 'bot'
               ? 'Transaksi yang benar-benar dilakukan bot (paper atau live).'
-              : 'Uji strategi di data historis exchange. Aturannya sama dengan bot dan backtest.py.'}
+              : 'Uji strategi di data historis crypto (exchange) atau saham IDX (Yahoo). Aturannya sama dengan bot dan backtest.py.'}
           </p>
         </div>
         <Segmented
@@ -292,7 +301,17 @@ const PRESETS: { label: string; start: () => string; end?: string }[] = [
   { label: 'Crash 2018–2022', start: () => '2018-01-01', end: '2022-12-31' },
 ];
 
+const DIV_LABEL: Record<Dividends, string> = {
+  none: 'tidak dihitung',
+  cash: 'disimpan sebagai kas',
+  reinvest: 'diikutkan trading',
+};
+
 function BacktestPanel() {
+  const [market, setMarket] = useState<Market>('crypto');
+  const [symbol, setSymbol] = useState('BBCA');
+  const [dividends, setDividends] = useState<Dividends>('cash');
+  const [divTax, setDivTax] = useState('10');
   const [strategy, setStrategy] = useState<'trend' | 'dca'>('trend');
   const [start, setStart] = useState(() => yearsAgo(3));
   const [end, setEnd] = useState(() => isoDate(new Date()));
@@ -319,6 +338,9 @@ function BacktestPanel() {
         cash: Number(cash) || 0,
         dcaAmount: Number(dcaAmount) || 0,
         dcaEvery: Number(dcaEvery) || 0,
+        ...(market === 'idx'
+          ? { market, symbol: symbol.trim(), dividends, divTax: (Number(divTax) || 0) / 100 }
+          : { market }),
       });
       setRes(r);
       setIdx(Math.min(30, r.candles.length - 1));
@@ -384,24 +406,51 @@ function BacktestPanel() {
     return { c, eq, bench, ret, benchRet, open, events };
   }, [res, idx]);
 
+  const divYears = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const x of res?.dividends ?? []) {
+      const y = new Date(x.time).getFullYear();
+      m.set(y, (m.get(y) ?? 0) + x.amount);
+    }
+    return [...m.entries()];
+  }, [res]);
+
   const s = res?.summary;
-  const { base, quote } = splitSymbol(res?.symbol);
+  const isIdx = res?.market === 'idx';
+  const { base, quote } = isIdx
+    ? { base: (res?.symbol ?? '').replace(/\.JK$/, ''), quote: 'IDR' }
+    : splitSymbol(res?.symbol);
+  const unit = isIdx ? 'lembar' : base;
+  const showDiv = isIdx && s?.dividendMode !== 'none';
   const d = res?.priceDecimals ?? 0;
 
   return (
     <>
       <section className={CARD}>
         <div className="grid gap-5 lg:grid-cols-[auto_1fr_auto] lg:items-end">
-          <div>
-            <span className={LABEL}>Strategi</span>
-            <Segmented
-              value={strategy}
-              onChange={(v) => setStrategy(v as 'trend' | 'dca')}
-              options={[
-                { value: 'trend', label: 'Trend' },
-                { value: 'dca', label: 'DCA' },
-              ]}
-            />
+          <div className="flex flex-wrap gap-4">
+            <div>
+              <span className={LABEL}>Pasar</span>
+              <Segmented
+                value={market}
+                onChange={(v) => setMarket(v as Market)}
+                options={[
+                  { value: 'crypto', label: 'Crypto' },
+                  { value: 'idx', label: 'Saham IDX' },
+                ]}
+              />
+            </div>
+            <div>
+              <span className={LABEL}>Strategi</span>
+              <Segmented
+                value={strategy}
+                onChange={(v) => setStrategy(v as 'trend' | 'dca')}
+                options={[
+                  { value: 'trend', label: 'Trend' },
+                  { value: 'dca', label: 'DCA' },
+                ]}
+              />
+            </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <label>
@@ -420,7 +469,7 @@ function BacktestPanel() {
                   min="0"
                   value={cash}
                   onChange={(e) => setCash(e.target.value)}
-                  placeholder="default: saldo paper di Pengaturan"
+                  placeholder={market === 'idx' ? 'default Rp 10.000.000' : 'default: saldo paper di Pengaturan'}
                   className={INPUT}
                 />
               </label>
@@ -433,7 +482,7 @@ function BacktestPanel() {
                     min="0"
                     value={dcaAmount}
                     onChange={(e) => setDcaAmount(e.target.value)}
-                    placeholder="default Pengaturan"
+                    placeholder={market === 'idx' ? 'default Rp 1.000.000' : 'default Pengaturan'}
                     className={INPUT}
                   />
                 </label>
@@ -444,7 +493,7 @@ function BacktestPanel() {
                     min="1"
                     value={dcaEvery}
                     onChange={(e) => setDcaEvery(e.target.value)}
-                    placeholder="default Pengaturan"
+                    placeholder={market === 'idx' ? 'default 30' : 'default Pengaturan'}
                     className={INPUT}
                   />
                 </label>
@@ -468,6 +517,47 @@ function BacktestPanel() {
             {loading ? 'Menghitung…' : 'Jalankan backtest'}
           </button>
         </div>
+        {market === 'idx' && (
+          <div className="mt-5 grid gap-4 rounded-xl border border-line/60 bg-panel-2/40 p-4 sm:grid-cols-[minmax(0,180px)_auto_minmax(0,140px)] sm:items-end">
+            <label>
+              <span className={LABEL}>Ticker</span>
+              <input
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+                placeholder="BBCA"
+                className={`${INPUT} uppercase`}
+              />
+            </label>
+            <div>
+              <span className={LABEL}>Dividen</span>
+              <Segmented
+                value={dividends}
+                onChange={(v) => setDividends(v as Dividends)}
+                options={[
+                  { value: 'none', label: 'Tidak dihitung' },
+                  { value: 'cash', label: 'Simpan kas' },
+                  { value: 'reinvest', label: 'Ikut trading' },
+                ]}
+              />
+            </div>
+            <label>
+              <span className={LABEL}>Pajak dividen (%)</span>
+              <input
+                type="number"
+                min="0"
+                max="99"
+                value={divTax}
+                onChange={(e) => setDivTax(e.target.value)}
+                disabled={dividends === 'none'}
+                className={`${INPUT} disabled:opacity-50`}
+              />
+            </label>
+            <p className="m-0 text-xs text-muted sm:col-span-3">
+              Data harian Yahoo Finance (tidak resmi). Fee beli 0,15%, jual 0,25%, 1 lot = 100 lembar. Dividen hanya
+              diterima kalau saham dipegang sebelum tanggal ex-dividen.
+            </p>
+          </div>
+        )}
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-xs text-muted">Cepat:</span>
           {PRESETS.map((p) => (
@@ -492,7 +582,10 @@ function BacktestPanel() {
         <div className="rounded-2xl border border-dashed border-line px-6 py-14 text-center">
           <p className="m-0 text-base font-medium text-fg">Pilih rentang tanggal, lalu klik “Jalankan backtest”.</p>
           <p className="m-0 mt-1 text-sm text-muted">
-            Data diambil dari exchange di Pengaturan. Rentang panjang bisa butuh beberapa detik.
+            {market === 'idx'
+              ? 'Data saham diambil dari Yahoo Finance.'
+              : 'Data diambil dari exchange di Pengaturan.'}{' '}
+            Rentang panjang bisa butuh beberapa detik.
           </p>
         </div>
       )}
@@ -512,10 +605,22 @@ function BacktestPanel() {
                   </span>
                 </div>
                 <p className="m-0 mt-2 text-sm text-muted">
-                  {fmtDate(res.start)} – {fmtDate(res.end)} · {fmt(s.years, 1)} tahun · fee {fmt(s.fee * 100, 2)}% per sisi
+                  {fmtDate(res.start)} – {fmtDate(res.end)} · {fmt(s.years, 1)} tahun ·{' '}
+                  {isIdx
+                    ? `fee beli ${fmt(s.fee * 100, 2)}% · jual ${fmt(s.feeSell * 100, 2)}% · lot ${fmt(s.lot, 0)}`
+                    : `fee ${fmt(s.fee * 100, 2)}% per sisi`}
                 </p>
+                {isIdx && (
+                  <p className="m-0 mt-1 text-xs text-muted">
+                    Dividen {DIV_LABEL[s.dividendMode]}
+                    {s.dividendMode !== 'none' && `, pajak ${fmt(s.divTax * 100, 0)}%`}. Pembanding dihitung dengan cara
+                    yang sama.
+                  </p>
+                )}
                 {s.firstAvailable > Date.parse(start) && (
-                  <p className="m-0 mt-1 text-xs text-warn">Data exchange baru tersedia sejak {fmtDate(s.firstAvailable)}.</p>
+                  <p className="m-0 mt-1 text-xs text-warn">
+                    Data {isIdx ? 'saham' : 'exchange'} baru tersedia sejak {fmtDate(s.firstAvailable)}.
+                  </p>
                 )}
               </div>
               <div className="flex flex-wrap gap-8">
@@ -762,11 +867,12 @@ function BacktestPanel() {
                       {res.strategy === 'trend' && <th className="px-4 py-3 font-medium">Keluar</th>}
                       <th className="px-4 py-3 text-right font-medium">Harga beli</th>
                       {res.strategy === 'trend' && <th className="px-4 py-3 text-right font-medium">Harga jual</th>}
-                      <th className="px-4 py-3 text-right font-medium">Jumlah ({base})</th>
+                      <th className="px-4 py-3 text-right font-medium">Jumlah ({unit})</th>
                       {res.strategy === 'trend' && (
                         <>
                           <th className="px-4 py-3 text-right font-medium">Return</th>
                           <th className="px-4 py-3 text-right font-medium">PnL</th>
+                          {showDiv && <th className="px-4 py-3 text-right font-medium">Dividen</th>}
                           <th className="px-4 py-3 font-medium">Alasan</th>
                         </>
                       )}
@@ -793,6 +899,11 @@ function BacktestPanel() {
                             <td className={`whitespace-nowrap px-4 py-2.5 text-right ${tone(t.pnl)}`}>
                               {fmtMoneySigned(t.pnl, quote)}
                             </td>
+                            {showDiv && (
+                              <td className="whitespace-nowrap px-4 py-2.5 text-right text-fg">
+                                {t.div ? fmtMoney(t.div, quote) : '-'}
+                              </td>
+                            )}
                             <td className="px-4 py-2.5">
                               <span
                                 className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
@@ -815,6 +926,79 @@ function BacktestPanel() {
               </div>
             )}
           </section>
+
+          {isIdx && (
+            <section className={CARD}>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="m-0 text-lg font-semibold text-fg">Dividen</h2>
+                <span className="rounded-md bg-panel-2 px-2 py-0.5 text-xs text-muted">
+                  {DIV_LABEL[s.dividendMode]}
+                  {s.dividendMode !== 'none' && ` · pajak ${fmt(s.divTax * 100, 0)}%`}
+                </span>
+              </div>
+              <dl className="m-0 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <Tile label="Pembagian" value={`${s.divEvents}×`} accent="from-accent to-accent-2" />
+                <Tile label="Total per lembar" value={fmtMoney(s.divPerShare, quote, 2)} accent="from-accent-2 to-[#3b82f6]" />
+                <Tile
+                  label="Diterima"
+                  value={showDiv ? fmtMoney(s.divReceived, quote) : '-'}
+                  valueClass={showDiv && s.divReceived > 0 ? 'text-pos' : undefined}
+                  accent="from-pos to-accent-2"
+                />
+                <Tile
+                  label="Diterima · terlewat"
+                  value={showDiv ? `${s.divReceivedCount} · ${Math.max(0, s.divEvents - s.divReceivedCount)}` : '-'}
+                  sub={res.strategy === 'trend' && showDiv ? 'terlewat = sedang pegang kas' : undefined}
+                  accent="from-warn to-[#f97316]"
+                />
+              </dl>
+              {!showDiv ? (
+                <p className="m-0 mt-4 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-sm text-warn">
+                  Dividen tidak dihitung. Pilih “Simpan kas” atau “Ikut trading” supaya hasil dan buy &amp; hold adil.
+                </p>
+              ) : res.dividends.length === 0 ? (
+                <div className="mt-4 rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-muted">
+                  Tidak ada dividen yang diterima di rentang ini.
+                </div>
+              ) : (
+                <>
+                  {divYears.length > 0 && (
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {divYears.map(([y, v]) => (
+                        <span key={y} className="rounded-full border border-line bg-panel-2/60 px-3 py-1 text-xs text-muted">
+                          {y}: <span className="font-semibold text-fg">{fmtMoney(v, quote)}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mt-4 max-h-[420px] overflow-auto rounded-xl border border-line">
+                    <table className="w-full border-collapse text-sm tabular-nums [&_td]:border-0 [&_th]:border-0">
+                      <thead className="sticky top-0 z-10 bg-panel-2">
+                        <tr className="text-left text-[11px] uppercase tracking-wider text-muted">
+                          <th className="px-4 py-3 font-medium">Tanggal ex</th>
+                          <th className="px-4 py-3 text-right font-medium">Per lembar</th>
+                          <th className="px-4 py-3 text-right font-medium">Lembar</th>
+                          <th className="px-4 py-3 text-right font-medium">Diterima (bersih)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...res.dividends].reverse().map((x) => (
+                          <tr key={x.time} className="border-t border-line/70 transition hover:bg-panel-2/50">
+                            <td className="whitespace-nowrap px-4 py-2.5 text-fg">{fmtDate(x.time)}</td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-right text-fg">{fmtMoney(x.perShare, quote, 2)}</td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-right text-fg">{fmtQty(x.shares)}</td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold text-pos">
+                              {fmtMoney(x.amount, quote)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
         </>
       )}
     </>
