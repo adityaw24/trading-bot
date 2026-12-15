@@ -1,0 +1,41 @@
+# Copy to .env and fill in. NEVER commit .env.
+
+# --- Mode ---
+# paper = simulation with real prices (default). live = real money (also needs -confirm-live flag).
+TRADING_MODE=paper
+
+# --- Market ---
+EXCHANGE=indodax            # indodax | tokocrypto | binance
+SYMBOL=BTC/IDR
+# Candle data source for signals. Leave empty to use EXCHANGE/SYMBOL.
+# Use this if EXCHANGE does not provide candles, e.g. DATA_EXCHANGE=binance, DATA_SYMBOL=BTC/USDT
+DATA_EXCHANGE=
+DATA_SYMBOL=
+TIMEFRAME=4h
+
+# --- Sizing & costs ---
+POSITION_SIZE=100000        # quote currency per trade (IDR)
+PAPER_CASH=1000000         # starting balance for paper mode
+FEE=0.003                   # per side (0.3%). Check your exchange's fee schedule.
+SLIPPAGE=0.003              # limit price buffer
+MIN_ORDER_COST=10000        # exchange minimum order value (check exchange rules)
+AMOUNT_DECIMALS=8           # BTC: 8
+PRICE_DECIMALS=0            # IDR: 0, USDT: 2
+POLL_SECONDS=60
+
+# --- Strategy (same params used by Python backtest) ---
+EMA_FAST=20
+EMA_SLOW=50
+RSI_LEN=14
+RSI_MAX=70
+ATR_LEN=14
+SL_ATR=2.0
+TP_ATR=4.0
+
+# --- Live API key: enable TRADE only. NEVER enable withdraw. Use IP whitelist. ---
+API_KEY='NTDRFPAT-ZHDHNWMB-2UFQ7OJT-PVOA6IFX-IDLLOC6H'
+API_SECRET='7d095da0d01ced9f5feef4364e50e2194f61131a1b1629514ffa50a3e5c74806add73bacab5cb363'
+
+# --- Telegram (optional) ---
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=

@@ -1,0 +1,27 @@
+[Unit]
+Description=Trading bot dashboard and engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tradingbot
+Group=tradingbot
+WorkingDirectory=/opt/tradingbot
+# Dashboard only on localhost: access it through an SSH tunnel.
+# Remove -allow-live to make this instance paper-only.
+ExecStart=/opt/tradingbot/server -data /opt/tradingbot -listen 127.0.0.1:8080 -allow-live
+Restart=always
+RestartSec=10
+# Give bots time to finish an in-flight order before being killed.
+TimeoutStopSec=120
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/tradingbot
+
+[Install]
+WantedBy=multi-user.target
