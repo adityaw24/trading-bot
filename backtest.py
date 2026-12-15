@@ -26,7 +26,6 @@ from config import strategy_params, trend_params
 from data import fetch_crypto, fetch_idx
 from strategy import add_indicators, add_trend_indicators
 
-
 # ---------------------------------------------------------------- helpers
 
 def to_ts(value, index, end_of_day=False):
@@ -57,7 +56,7 @@ def max_drawdown(series):
 
 def div_of(row):
     d = getattr(row, "dividends", 0.0)
-    return d if d and d == d else 0.0
+    return d if d and not math.isnan(d) else 0.0
 
 
 def dividend_events(rows):
@@ -92,7 +91,9 @@ def report_dividends(received, events, dividends, div_tax, holder="strategi"):
     print(f"Diterima {holder:<6}: {total:,.0f}  ({len(received)} kali; sisanya terlewat karena tidak pegang saham)")
     if received:
         df = pd.DataFrame(received)
-        per_year = df.groupby(df["tanggal"].map(lambda t: t.year))["diterima"].sum()
+        per_year: dict[int, float] = {}
+        for r in received:
+            per_year[r["tanggal"].year] = per_year.get(r["tanggal"].year, 0.0) + r["diterima"]
         print("Per tahun      : " + ", ".join(f"{y}: {v:,.0f}" for y, v in per_year.items()))
         print("\n10 dividen terakhir yang diterima:")
         print(df.tail(10).to_string(index=False, formatters={
@@ -113,7 +114,9 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
     using only information from bars already closed."""
     rows, first, last = window_rows(df, start, end)
     cash, qty, div_cash, trade_div = cash0, 0.0, 0.0, 0.0
-    entry_price = entry_time = stop = target = highest = None
+    entry_time = None
+    entry_price = stop = highest = 0.0
+    target = math.inf
     entry_frac = 1.0
     trades, equity, bars_in_market, received = [], [], 0, []
 
@@ -126,9 +129,9 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
         proceeds = qty * price * (1 - fee_sell)
         cost = qty * entry_price * (1 + fee_buy)
         cash += proceeds
-        trades.append(dict(entry_time=entry_time, exit_time=when, entry=entry_price, exit=price,
-                           pnl=proceeds - cost, ret=proceeds / cost - 1, div=trade_div, size=entry_frac,
-                           reason=reason))
+        trades.append({"entry_time": entry_time, "exit_time": when, "entry": entry_price, "exit": price,
+                       "pnl": proceeds - cost, "ret": proceeds / cost - 1, "div": trade_div,
+                       "size": entry_frac, "reason": reason})
         qty = 0.0
 
     for i in range(max(first, 1), last + 1):
@@ -142,7 +145,7 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
             else:
                 div_cash += amt
             trade_div += amt
-            received.append(dict(tanggal=bar.Index, per_lembar=d, lembar=qty, diterima=amt))
+            received.append({"tanggal": bar.Index, "per_lembar": d, "lembar": qty, "diterima": amt})
 
         # 1) execute previous bar's signal at this bar's open
         if qty == 0 and prev.entry and not math.isnan(prev.atr):
@@ -206,9 +209,9 @@ def report_signals(trades, eq, prices, exposure, cash0):
         print(f"Trade terbaik  : {max(t['ret'] for t in trades):+.2%}")
         print(f"Trade terburuk : {min(t['ret'] for t in trades):+.2%}")
         tdf = pd.DataFrame(trades)
-        if not tdf["div"].any():
+        if not any(t["div"] for t in trades):
             tdf = tdf.drop(columns="div")
-        if (tdf["size"] == 1).all():
+        if all(t["size"] == 1 for t in trades):
             tdf = tdf.drop(columns="size")
         else:
             print(f"Ukuran posisi  : rata2 {tdf['size'].mean():.0%} dari modal (min {tdf['size'].min():.0%})")
@@ -239,7 +242,7 @@ def simulate_dca(df, *, amount, every_days, fee, lot_size=None, start=None, end=
                 leftover += amt
             else:
                 div_cash += amt
-            received.append(dict(tanggal=bar.Index, per_lembar=d, lembar=qty, diterima=amt))
+            received.append({"tanggal": bar.Index, "per_lembar": d, "lembar": qty, "diterima": amt})
         if bar.Index >= next_buy:
             budget = amount + leftover
             raw = budget / (bar.open * (1 + fee))
@@ -329,11 +332,11 @@ def main():
     if a.strategy == "ema":
         p = strategy_params(fast=a.fast, slow=a.slow, rsi_max=a.rsi_max, sl_atr=a.sl_atr, tp_atr=a.tp_atr)
         data = add_indicators(df, p)
-        stops = dict(sl_atr=p.sl_atr, tp_atr=p.tp_atr)
+        stops = {"sl_atr": p.sl_atr, "tp_atr": p.tp_atr}
     else:
         p = trend_params(trend_len=a.trend_len, breakout_len=a.breakout_len, trail_atr=a.trail_atr)
         data = add_trend_indicators(df, p)
-        stops = dict(sl_atr=p.trail_atr, trail_atr=p.trail_atr)
+        stops = {"sl_atr": p.trail_atr, "trail_atr": p.trail_atr}
     print(f"Parameter: {p}")
     if a.vol_target:
         ann = 252 if a.market == "idx" else 365 * 86400 / pd.Timedelta(a.timeframe.replace("d", "D")).total_seconds()
