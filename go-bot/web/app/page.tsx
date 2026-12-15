@@ -5,18 +5,20 @@ import { api, ApiError, errMsg, initToken, type BotInfo, type Info } from '@/lib
 import BotCard from '@/components/BotCard';
 import HistoryView from '@/components/HistoryView';
 import LiveConfirm from '@/components/LiveConfirm';
+import ForecastView from '@/components/ForecastView';
 import LogView from '@/components/LogView';
 import ManualTrade from '@/components/ManualTrade';
 import PortfolioView from '@/components/PortfolioView';
 import SettingsView from '@/components/SettingsView';
 import TokenForm from '@/components/TokenForm';
 
-type Tab = 'dashboard' | 'simulate' | 'history' | 'portfolio' | 'settings';
+type Tab = 'dashboard' | 'simulate' | 'history' | 'portfolio' | 'forecast' | 'settings';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'simulate', label: 'Simulasi' },
   { id: 'history', label: 'Riwayat & Grafik' },
   { id: 'portfolio', label: 'Portofolio IDX' },
+  { id: 'forecast', label: 'Forecast' },
   { id: 'settings', label: 'Pengaturan' },
 ];
 
@@ -206,6 +208,7 @@ export default function Home() {
         {tab === 'simulate' && <ManualTrade />}
         {tab === 'history' && <HistoryView bots={bots} />}
         {tab === 'portfolio' && <PortfolioView />}
+        {tab === 'forecast' && <ForecastView />}
         {tab === 'settings' && <SettingsView />}
       </main>
       </div>

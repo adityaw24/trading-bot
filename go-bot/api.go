@@ -30,6 +30,7 @@ func NewAPI(m *Manager, token string) http.Handler {
 	a.mux.HandleFunc("GET /api/backtest", a.backtest)
 	a.mux.HandleFunc("GET /api/stocks/candles", a.stockCandles)
 	a.mux.HandleFunc("GET /api/portfolio", a.portfolio)
+	a.mux.HandleFunc("GET /api/forecast", a.forecast)
 	a.mux.HandleFunc("GET /api/manual", a.manualStatus)
 	a.mux.HandleFunc("POST /api/manual/{action}", a.manualAction)
 	a.mux.HandleFunc("GET /api/settings", a.getSettings)
@@ -184,6 +185,28 @@ func (a *API) portfolio(w http.ResponseWriter, r *http.Request) {
 		req.DivTax = v
 	}
 	res, err := a.m.Portfolio(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) forecast(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var horizons []int
+	if s := q.Get("horizons"); s != "" {
+		for _, part := range strings.Split(s, ",") {
+			h, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "horizons harus angka, pisah koma (contoh 7,30,90)")
+				return
+			}
+			horizons = append(horizons, h)
+		}
+	}
+	history, _ := strconv.Atoi(q.Get("history"))
+	res, err := a.m.Forecast(r.Context(), q.Get("market"), q.Get("symbol"), horizons, history)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

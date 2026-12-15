@@ -46,6 +46,7 @@ var settingsSchema = []SettingGroup{
 		{Key: "BREAKOUT_LEN", Label: "Breakout N candle", Type: "number", Default: "20"},
 		{Key: "ATR_LEN", Label: "Panjang ATR", Type: "number", Default: "14"},
 		{Key: "TRAIL_ATR", Label: "Trailing stop x ATR", Type: "number", Default: "3.0"},
+		{Key: "VOL_TARGET", Label: "Target volatilitas", Type: "number", Default: "0", Help: "0 = mati. 0.6 = posisi dikecilkan saat volatilitas tahunan > 60% (backtest BTC: drawdown -36% jadi -32%)"},
 	}},
 	{Name: "DCA", Fields: []SettingField{
 		{Key: "DCA_AMOUNT", Label: "Nominal per beli", Type: "number", Default: "100000", Unit: "quote"},

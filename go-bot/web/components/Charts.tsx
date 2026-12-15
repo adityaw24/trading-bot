@@ -15,13 +15,14 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import type { ChartCandle } from '@/lib/api';
+import type { ChartCandle, ForecastBand } from '@/lib/api';
 import { fmt } from '@/lib/format';
 
 export type Marker = { time: number; side: 'buy' | 'sell'; text: string }; // time: unix seconds
 
 const PRICE_HEIGHT = 460;
 const PNL_HEIGHT = 220;
+const VOL_HEIGHT = 200;
 
 // Theme colours come from the CSS variables in globals.css, so charts follow dark/light mode.
 function palette() {
@@ -301,4 +302,107 @@ export function PnlChart({ points }: { points: { time: number; value: number }[]
   }, [points, theme]);
 
   return <div ref={ref} className="mt-4 w-full" style={{ height: PNL_HEIGHT }} />;
+}
+
+export function FanChart({
+  candles,
+  bands,
+  decimals,
+  emaLabel,
+}: {
+  candles: ChartCandle[];
+  bands: ForecastBand[];
+  decimals: number;
+  emaLabel: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const theme = useThemeVersion();
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || candles.length === 0) return;
+    const p = palette();
+    const chart = createChart(el, baseOptions(el.clientWidth, PRICE_HEIGHT, decimals));
+    const ts = (ms: number) => (ms / 1000) as UTCTimestamp;
+
+    const price = chart.addCandlestickSeries({
+      upColor: p.pos,
+      downColor: p.neg,
+      borderVisible: false,
+      wickUpColor: p.pos,
+      wickDownColor: p.neg,
+    });
+    price.setData(candles.map((c) => ({ time: ts(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
+
+    const ema = chart.addLineSeries({ color: p.warn, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, title: emaLabel });
+    ema.setData(candles.map((c) => ({ time: ts(c.time), value: c.ema })));
+
+    const line = (key: 'p10' | 'p25' | 'p50' | 'p75' | 'p90', color: string, style: LineStyle, width: 1 | 2, title: string) => {
+      const s = chart.addLineSeries({
+        color,
+        lineWidth: width,
+        lineStyle: style,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: false,
+        title,
+      });
+      s.setData(bands.map((b) => ({ time: ts(b.time), value: b[key] })));
+    };
+    line('p90', withAlpha(p.accent, 'aa'), LineStyle.Dashed, 1, 'p90');
+    line('p75', p.accent, LineStyle.Solid, 2, 'p75');
+    line('p50', p.text, LineStyle.Dotted, 1, 'p50');
+    line('p25', p.accent, LineStyle.Solid, 2, 'p25');
+    line('p10', withAlpha(p.accent, 'aa'), LineStyle.Dashed, 1, 'p10');
+
+    chart.timeScale().fitContent();
+    const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth }));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      chart.remove();
+    };
+  }, [candles, bands, decimals, emaLabel, theme]);
+
+  return <div ref={ref} className="w-full" style={{ height: PRICE_HEIGHT }} />;
+}
+
+export function VolChart({ points, avg }: { points: { time: number; value: number }[]; avg: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const theme = useThemeVersion();
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || points.length === 0) return;
+    const p = palette();
+    const chart = createChart(el, {
+      ...baseOptions(el.clientWidth, VOL_HEIGHT, 0),
+      localization: { priceFormatter: (x: number) => `${fmt(x * 100, 0)}%`, locale: 'id-ID' },
+    });
+    const series = chart.addAreaSeries({
+      lineColor: p.accent,
+      topColor: withAlpha(p.accent, '55'),
+      bottomColor: withAlpha(p.accent, '00'),
+      lineWidth: 2,
+      priceLineVisible: false,
+    });
+    series.setData(points.map((x) => ({ time: (x.time / 1000) as UTCTimestamp, value: x.value })));
+    series.createPriceLine({
+      price: avg,
+      color: p.warn,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: 'rata-rata',
+    });
+    chart.timeScale().fitContent();
+    const ro = new ResizeObserver(() => chart.applyOptions({ width: el.clientWidth }));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      chart.remove();
+    };
+  }, [points, avg, theme]);
+
+  return <div ref={ref} className="mt-4 w-full" style={{ height: VOL_HEIGHT }} />;
 }

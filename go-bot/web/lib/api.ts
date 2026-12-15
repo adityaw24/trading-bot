@@ -226,6 +226,46 @@ export type PortfolioParams = {
   divTax: number;
 };
 
+export type ForecastBand = { time: number; p10: number; p25: number; p50: number; p75: number; p90: number };
+
+export type ForecastHorizon = {
+  days: number;
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+  down10: number;
+  down20: number;
+  up10: number;
+  up20: number;
+};
+
+export type ForecastResult = {
+  market: Market;
+  symbol: string;
+  priceDecimals: number;
+  trendLen: number;
+  last: number;
+  price: number;
+  vol: number;
+  volAvg: number;
+  volPercentile: number;
+  periodsPerYear: number;
+  firstAvailable: number;
+  samples: number;
+  candles: ChartCandle[];
+  volHistory: EquityPoint[];
+  bands: ForecastBand[];
+  horizons: ForecastHorizon[];
+  coverageDays: number;
+  coverageN: number;
+  coverage80: number;
+  coverage50: number;
+};
+
+export type ForecastParams = { market: Market; symbol?: string; horizons?: number[]; history?: number };
+
 export type ManualTrade = {
   time: string;
   side: 'buy' | 'sell';
@@ -348,6 +388,13 @@ export const api = {
     if (p.dcaAmount) q.set('dcaAmount', String(p.dcaAmount));
     if (p.dcaEvery) q.set('dcaEvery', String(p.dcaEvery));
     return req<PortfolioResult>('GET', `/api/portfolio?${q}`);
+  },
+  forecast: (p: ForecastParams) => {
+    const q = new URLSearchParams({ market: p.market });
+    if (p.symbol) q.set('symbol', p.symbol);
+    if (p.horizons?.length) q.set('horizons', p.horizons.join(','));
+    if (p.history) q.set('history', String(p.history));
+    return req<ForecastResult>('GET', `/api/forecast?${q}`);
   },
   manual: () => req<ManualSnapshot>('GET', '/api/manual'),
   manualBuy: (amount: number) => req<ManualSnapshot>('POST', '/api/manual/buy', { amount }),

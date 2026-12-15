@@ -36,6 +36,7 @@ type BacktestTrade struct {
 	Ret       float64 `json:"ret"` // fraction, 0.05 = +5%
 	Reason    string  `json:"reason"`
 	Div       float64 `json:"div"`
+	Size      float64 `json:"size"`
 }
 
 type BacktestDividend struct {
@@ -85,6 +86,7 @@ type BacktestSummary struct {
 	DivPerShare      float64 `json:"divPerShare"`
 	DivReceived      float64 `json:"divReceived"`
 	DivReceivedCount int     `json:"divReceivedCount"`
+	VolTarget        float64 `json:"volTarget"`
 }
 
 type BacktestResult struct {
@@ -263,6 +265,9 @@ func (m *Manager) Backtest(req BacktestRequest) (*BacktestResult, error) {
 		if cash <= 0 {
 			return nil, errors.New("modal awal harus lebih dari 0")
 		}
+		if !idx {
+			res.Summary.VolTarget = cfg.VolTarget
+		}
 		simulateTrend(res, bars, divs, first, last, cash, feeBuy, feeSell, lot, cfg.Trend.TrailATR, req.Dividends, req.DivTax)
 		res.Summary.TrailATR, res.Summary.BreakoutLen = cfg.Trend.TrailATR, cfg.Trend.BreakoutLen
 		divFrom = max(first, 1) + 1
@@ -321,6 +326,31 @@ func fetchHistory(ex *Exchange, symbol string, tf int64, timeframe string, since
 	return out, nil
 }
 
+func ewmaVol(bars []Bar, periodsPerYear float64) []float64 {
+	out := make([]float64, len(bars))
+	if len(bars) > 0 {
+		out[0] = math.NaN()
+	}
+	var v float64
+	for i := 1; i < len(bars); i++ {
+		r := math.Log(bars[i].Close / bars[i-1].Close)
+		if i == 1 {
+			v = r * r
+		} else {
+			v = ewmaLambda*v + (1-ewmaLambda)*r*r
+		}
+		out[i] = math.Sqrt(v * periodsPerYear)
+	}
+	return out
+}
+
+func volFraction(target, vol float64) float64 {
+	if target <= 0 || !(vol > 0) {
+		return 1
+	}
+	return math.Min(1, target/vol)
+}
+
 func divAt(divs []float64, i int) float64 {
 	if i < 0 || i >= len(divs) {
 		return 0
@@ -352,13 +382,22 @@ func simulateTrend(res *BacktestResult, bars []Bar, divs []float64, first, last 
 	var entry, stop, highest float64
 	var entryTime int64
 	inMarket := 0
+	entryFrac := 1.0
+	var vols []float64
+	if res.Summary.VolTarget > 0 {
+		periods := 252.0
+		if res.Market != "idx" && res.TimeframeMs > 0 {
+			periods = 365 * 86_400_000 / float64(res.TimeframeMs)
+		}
+		vols = ewmaVol(bars, periods)
+	}
 
 	closePos := func(price float64, when int64, reason string) {
 		proceeds := qty * price * (1 - feeSell)
 		cost := qty * entry * (1 + feeBuy)
 		cash += proceeds
 		res.Trades = append(res.Trades, BacktestTrade{EntryTime: entryTime, ExitTime: when, Entry: entry, Exit: price,
-			Qty: qty, PnL: proceeds - cost, Ret: proceeds/cost - 1, Reason: reason, Div: tradeDiv})
+			Qty: qty, PnL: proceeds - cost, Ret: proceeds/cost - 1, Reason: reason, Div: tradeDiv, Size: entryFrac})
 		qty = 0
 	}
 
@@ -378,12 +417,17 @@ func simulateTrend(res *BacktestResult, bars []Bar, divs []float64, first, last 
 		}
 
 		if qty == 0 && prev.Entry && !math.IsNaN(prev.ATR) {
-			q := cash / (bar.Open * (1 + feeBuy))
+			frac := 1.0
+			if vols != nil {
+				frac = volFraction(res.Summary.VolTarget, vols[i-1])
+			}
+			q := cash * frac / (bar.Open * (1 + feeBuy))
 			if lot > 0 {
 				q = math.Floor(q/lot) * lot
 			}
 			if q > 0 {
 				qty = q
+				entryFrac = frac
 				cash -= qty * bar.Open * (1 + feeBuy)
 				tradeDiv = 0
 				entry, entryTime, highest = bar.Open, bar.Time, bar.Open

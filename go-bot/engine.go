@@ -225,12 +225,13 @@ func (b *Bot) tick() error {
 	st.LastBar = barID
 
 	if isTrend {
-		return b.onTrendBar(barID, last)
+		vols := ewmaVol(bars, 365*86_400_000/float64(tf))
+		return b.onTrendBar(barID, last, vols[len(vols)-1])
 	}
 	return b.onEMABar(barID, last)
 }
 
-func (b *Bot) onTrendBar(barID string, last Bar) error {
+func (b *Bot) onTrendBar(barID string, last Bar, vol float64) error {
 	cfg, st, p := b.cfg, b.st, b.cfg.Trend
 	b.logf("%s close=%s ema%d=%s atr=%s posisi=%v",
 		barID, fmtNum(last.Close, cfg.PriceDecimals), p.TrendLen, fmtNum(last.EMATrend, cfg.PriceDecimals),
@@ -249,7 +250,12 @@ func (b *Bot) onTrendBar(barID string, last Bar) error {
 		return nil
 	}
 	if last.Entry {
-		return b.openPosition(p.TrailATR*last.ATR, 0)
+		frac := volFraction(cfg.VolTarget, vol)
+		if frac < 1 {
+			b.logf("volatilitas %.0f%% > target %.0f%%: ukuran posisi %.0f%% dari POSITION_SIZE",
+				vol*100, cfg.VolTarget*100, frac*100)
+		}
+		return b.openPosition(p.TrailATR*last.ATR, 0, frac)
 	}
 	return nil
 }
@@ -265,7 +271,7 @@ func (b *Bot) onEMABar(barID string, last Bar) error {
 	case !st.InPosition && last.Entry:
 		// ATR as a fraction of price, so it still works if DATA_SYMBOL differs from SYMBOL.
 		atr := last.ATR / last.Close * b.lastPrice
-		return b.openPosition(p.SLATR*atr, p.TPATR*atr)
+		return b.openPosition(p.SLATR*atr, p.TPATR*atr, 1)
 	}
 	return nil
 }
@@ -296,13 +302,13 @@ func FetchClosedCandles(ex *Exchange, symbol, timeframe string, n int) ([]Candle
 }
 
 // openPosition buys POSITION_SIZE. stop = fill - stopDist; target = fill + targetDist (0 = no target).
-func (b *Bot) openPosition(stopDist, targetDist float64) error {
+func (b *Bot) openPosition(stopDist, targetDist, frac float64) error {
 	cfg, st := b.cfg, b.st
 	free, err := b.broker.QuoteFree()
 	if err != nil {
 		return err
 	}
-	budget := min(cfg.PositionSize, free)
+	budget := min(cfg.PositionSize*frac, free)
 	if budget < cfg.MinOrderCost {
 		b.notify.Send(fmt.Sprintf("[%s] Sinyal BELI, tapi saldo tidak cukup (%s).", cfg.Symbol, cfg.Money(free)))
 		return nil

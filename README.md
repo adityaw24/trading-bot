@@ -5,7 +5,7 @@
 - **Research and backtest (Python)** in the root folder.
 - **Indonesian stocks (IDX)**: backtest and portfolio test only (Python and dashboard), data from Yahoo Finance. The bot cannot trade stocks.
 
-> **Status.** The CLI, Python backtest, local server and dashboard have been built and run in paper mode. The Go backtest API returns the same numbers as `backtest.py` (BTC/IDR trend 2018–2022: +278.39%, 29 trades; BBCA trend 2019→ with reinvested dividends: -10.21%, 36 trades), the Go portfolio API matches `portfolio.py` (20 stocks buy & hold +30.34%, DCA +6.79%, IHSG -2.25%), and the manual simulation API has been tested with curl. The latest dashboard pages (Tailwind redesign, Simulasi tab, backtest replay, IDX backtest, Portofolio IDX tab) have not been checked in a browser yet. The desktop app, VPS deploy and **live trading have not been tested yet**. In particular, it is not verified whether ccxt works with Indodax *Trade API V2* keys. Test live with the smallest possible amount first.
+> **Status.** The CLI, Python backtest, local server and dashboard have been built and run in paper mode. The Go backtest API returns the same numbers as `backtest.py` (BTC/IDR trend 2018–2022: +278.39%, 29 trades; BBCA trend 2019→ with reinvested dividends: -10.21%, 36 trades), the Go portfolio API matches `portfolio.py` (20 stocks buy & hold +30.34%, DCA +6.79%, IHSG -2.25%), the Go forecast API matches `forecast.py` (BTC EWMA volatility 82.9%, 80% range hit 79.9% of the time), and the manual simulation API has been tested with curl. The latest dashboard pages (Tailwind redesign, Simulasi tab, backtest replay, IDX backtest, Portofolio IDX tab, Forecast tab) have not been checked in a browser yet, and `VOL_TARGET` in the Go bot and dashboard backtest has not been compiled or run yet. The desktop app, VPS deploy and **live trading have not been tested yet**. In particular, it is not verified whether ccxt works with Indodax *Trade API V2* keys. Test live with the smallest possible amount first.
 
 ## Layout
 
@@ -16,6 +16,7 @@ go-bot/
   manual.go       manual buy/sell simulation with virtual money
   stocks.go       IDX daily candles + dividends from Yahoo Finance
   portfolio.go    IDX portfolio backtest for the dashboard (same rules as portfolio.py)
+  forecast.go     volatility and price-range forecast for the dashboard
   cmd/bot/        CLI: one strategy in the terminal
   cmd/server/     dashboard server (local or VPS), embeds web/out
   desktop/        Wails desktop app (separate Go module), embeds web/out
@@ -24,6 +25,7 @@ go-bot/
   Makefile        shortcuts
 backtest.py       Python backtest (strategies ema / trend / dca), crypto or one IDX stock
 portfolio.py      Python IDX portfolio backtest (equal weight, bh / trend / dca)
+forecast.py       Python forecast tests: direction (walk-forward), volatility, price ranges
 ```
 
 ## Strategies
@@ -33,6 +35,7 @@ portfolio.py      Python IDX portfolio backtest (equal weight, bh / trend / dca)
   - **No profit target.** The position exits on an ATR trailing stop (3×ATR below the highest high since entry, and it only moves up), or when the close drops below EMA 200.
   - Backtest on Indodax BTC/IDR, 2018–2026: +626% vs +294% buy & hold, max drawdown -36% vs -81%. It lags buy & hold in bull markets (2022-11 → 2026: +92% vs +159%) and protects capital in crashes (2018–2022: +278% vs +21%).
   - The results come from a few large trades, and the strategy is a well-known pattern on BTC, so expect live results to be worse than the backtest.
+  - **Optional `VOL_TARGET`** (default `0` = off): at entry the position is `POSITION_SIZE × min(1, VOL_TARGET ÷ annualized EWMA volatility)`, so it shrinks when the market is wild. The size is fixed for the life of the position. Backtest with `0.6` (chosen before looking at results, close to BTC's long-run volatility): 2018–2026 +663% and drawdown -31.9% vs +626% and -36.1%; 2018–2022 drawdown -27.7% vs -36.1%; 2023→ almost unchanged (average size 100%). Crypto only; IDX backtests ignore it.
 - **`dca`**: buys `DCA_AMOUNT` every `DCA_EVERY_DAYS` days and never sells.
 - **`ema`** (old, CLI only): it lost money in both bull and bear backtests, so do not use it.
 
@@ -94,6 +97,15 @@ python portfolio.py --strategy trend --dividends cash
 python portfolio.py --symbols BBCA,BBRI,TLKM --strategy dca --dca-amount 2000000 --dca-every 30
 ```
 
+Volatility targeting and forecasts (see [Forecast](#forecast)):
+
+```bash
+python backtest.py crypto --exchange indodax --symbol BTC/IDR --timeframe 1d --bars 3500 --strategy trend --start 2018-01-01 --vol-target 0.6
+pip install scikit-learn            # optional; without it the gradient boosting model is skipped
+python forecast.py crypto --exchange indodax --symbol BTC/IDR --bars 3500
+python forecast.py idx --symbol BBCA.JK --period max
+```
+
 ## 2. Build
 
 Requirements: Go 1.25+ and Node.js 20+. Tailwind is a dev dependency of `web/`; if `make web` complains about `@tailwindcss/postcss`, run `cd web && npm i -D tailwindcss@4 @tailwindcss/postcss@4`. The desktop app also needs the Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`) and Xcode Command Line Tools on macOS.
@@ -134,6 +146,7 @@ The sun/moon button in the header switches between dark and light themes (saved 
 | **Simulasi** | Manual buy/sell with virtual money at the live exchange price (see below). |
 | **Riwayat & Grafik** | *Riwayat bot*: real trades of the bots, candlestick chart with EMA 200, buy/sell markers, stop line, cumulative PnL. *Backtest*: run trend or DCA on crypto or one IDX stock, with an optional replay. |
 | **Portofolio IDX** | Trend, DCA or buy & hold across many IDX stocks at once (equal weight), with dividends, vs buy & hold and IHSG. |
+| **Forecast** | Current volatility and price ranges (fan chart) for crypto or one IDX stock. Ranges, not direction. |
 | **Pengaturan** | Settings editor. Changed fields are highlighted until saved; API secrets are never sent back to the browser. |
 
 ### Backtest in the dashboard
@@ -176,6 +189,24 @@ Backtest and portfolio test only. Indonesian retail brokers have no public tradi
 - The Go portfolio adds about 2.5 years of history before the start date so EMA 200 has converged; `portfolio.py` does not, so its trend numbers differ slightly (-21.1%).
 
 API: `GET /api/portfolio?strategy=bh|trend|dca[&symbols=BBCA,BBRI][&start=][&end=][&cash=][&dcaAmount=][&dcaEvery=][&dividends=][&divTax=]`, `GET /api/stocks/candles?symbol=BBCA[&start=][&end=]`.
+
+### Forecast
+
+**Price direction cannot be predicted reliably; volatility can.** `forecast.py` tests this walk-forward (models retrained every 20 candles on past data only, then traded with fees):
+
+- **Direction:** on BTC/IDR 2019–2026 no model beats chance (logistic regression 51.5% accuracy vs 51.4% "always up", z +0.08; gradient boosting and 1-candle momentum lose money after fees). On BBCA the best model (54.2%, z +1.38) is not significant either. The only useful rule was the existing "above EMA 200" filter, which is a risk filter, not a forecast.
+- **Volatility:** EWMA (λ 0.94) is the most accurate of the tested methods (error 5–8% lower than the last-20-candle volatility).
+- **Ranges:** ranges from EWMA volatility plus the historical shape of returns land close to target (BTC 79.4% / 53.4% for 80% / 50%); a normal-distribution range is too narrow for BTC (70.8% for 80%).
+
+The **Forecast** tab (`/api/forecast`) shows:
+- current EWMA volatility vs its long-run average and its percentile in history;
+- for each horizon (default 7, 30, 90 candles): the 80% (p10–p90) and 50% (p25–p75) price ranges and the chance of a move beyond ±10% / ±20%;
+- a fan chart (history + the range lines ahead) and the volatility history;
+- the **coverage check**: how often the 30-candle 80% / 50% ranges actually contained the price, computed walk-forward with past data only.
+
+The middle (p50) is pinned to the current price, so the chart never hides a direction guess. On stocks that trend up for years this makes the ranges slightly too narrow (BBCA: 77.4% / 41.8%); the coverage numbers show this. For stocks, future dates skip weekends but not exchange holidays.
+
+API: `GET /api/forecast?market=crypto|idx[&symbol=BBCA][&horizons=7,30,90][&history=365]` (`history` = candles shown in the chart, max 2000; horizons up to 365).
 
 CLI examples: `./dist/bot -once`, `env STRATEGY=dca ./dist/bot`.
 
@@ -245,4 +276,5 @@ How the live bot behaves:
 
 - `crypto_bot.py`, `notifier.py` and `go-bot/main.go` are leftovers and can be deleted.
 - Indonesian stocks (IDX): backtest and portfolio test only, no automated trading.
+- Forecast ranges are probabilities from past behavior, not promises. Anyone selling "AI price prediction" with 80–90% accuracy is almost certainly overfitting or a scam.
 - No strategy guarantees profit. Only trade money you can afford to lose.

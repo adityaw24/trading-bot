@@ -106,7 +106,7 @@ def years_between(a, b):
 # ---------------------------------------------------------------- signal strategies
 
 def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None,
-             trail_atr=None, start=None, end=None, dividends="none", div_tax=0.0):
+             trail_atr=None, start=None, end=None, dividends="none", div_tax=0.0, vol_target=None):
     """Long-only, all-in per trade. Signal on bar i executes at open of bar i+1.
     Stop/target checked intrabar; if both touched in one bar, stop is assumed first (conservative).
     With trail_atr, the stop ratchets up to (highest high since entry - trail_atr * ATR),
@@ -114,10 +114,11 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
     rows, first, last = window_rows(df, start, end)
     cash, qty, div_cash, trade_div = cash0, 0.0, 0.0, 0.0
     entry_price = entry_time = stop = target = highest = None
+    entry_frac = 1.0
     trades, equity, bars_in_market, received = [], [], 0, []
 
-    def buy_qty(price):
-        raw = cash / (price * (1 + fee_buy))
+    def buy_qty(price, frac):
+        raw = cash * frac / (price * (1 + fee_buy))
         return math.floor(raw / lot_size) * lot_size if lot_size else raw
 
     def close_position(price, when, reason):
@@ -126,7 +127,8 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
         cost = qty * entry_price * (1 + fee_buy)
         cash += proceeds
         trades.append(dict(entry_time=entry_time, exit_time=when, entry=entry_price, exit=price,
-                           pnl=proceeds - cost, ret=proceeds / cost - 1, div=trade_div, reason=reason))
+                           pnl=proceeds - cost, ret=proceeds / cost - 1, div=trade_div, size=entry_frac,
+                           reason=reason))
         qty = 0.0
 
     for i in range(max(first, 1), last + 1):
@@ -144,9 +146,12 @@ def simulate(df, *, fee_buy, fee_sell, cash0, lot_size=None, sl_atr, tp_atr=None
 
         # 1) execute previous bar's signal at this bar's open
         if qty == 0 and prev.entry and not math.isnan(prev.atr):
-            q = buy_qty(bar.open)
+            vol = getattr(prev, "vol_ann", math.nan)
+            frac = min(1.0, vol_target / vol) if vol_target and vol > 0 else 1.0
+            q = buy_qty(bar.open, frac)
             if q > 0:
                 qty = q
+                entry_frac = frac
                 cash -= qty * bar.open * (1 + fee_buy)
                 trade_div = 0.0
                 entry_price, entry_time, highest = bar.open, bar.Index, bar.open
@@ -200,12 +205,17 @@ def report_signals(trades, eq, prices, exposure, cash0):
         print(f"Rata2 per trade: {sum(t['ret'] for t in trades) / len(trades):+.2%}")
         print(f"Trade terbaik  : {max(t['ret'] for t in trades):+.2%}")
         print(f"Trade terburuk : {min(t['ret'] for t in trades):+.2%}")
-        print("\n10 trade terakhir:")
         tdf = pd.DataFrame(trades)
         if not tdf["div"].any():
             tdf = tdf.drop(columns="div")
+        if (tdf["size"] == 1).all():
+            tdf = tdf.drop(columns="size")
+        else:
+            print(f"Ukuran posisi  : rata2 {tdf['size'].mean():.0%} dari modal (min {tdf['size'].min():.0%})")
+        print("\n10 trade terakhir:")
         print(tdf.tail(10).to_string(
             index=False, formatters={"ret": "{:+.2%}".format, "pnl": "{:,.0f}".format, "div": "{:,.0f}".format,
+                                     "size": "{:.0%}".format,
                                      "entry": "{:,.2f}".format, "exit": "{:,.2f}".format}))
 
 
@@ -285,6 +295,8 @@ def main():
     ap.add_argument("--trend-len", type=int, help="trend: panjang EMA filter (default 200)")
     ap.add_argument("--breakout-len", type=int, help="trend: breakout N candle (default 20)")
     ap.add_argument("--trail-atr", type=float, help="trend: trailing stop x ATR (default 3)")
+    ap.add_argument("--vol-target", type=float,
+                    help="ukuran posisi = min(100%%, target / volatilitas EWMA tahunan), mis. 0.6 = 60%%")
     # dca
     ap.add_argument("--dca-amount", type=float, default=500_000, help="dca: nominal per pembelian")
     ap.add_argument("--dca-every", type=int, default=7, help="dca: beli tiap N hari")
@@ -323,10 +335,15 @@ def main():
         data = add_trend_indicators(df, p)
         stops = dict(sl_atr=p.trail_atr, trail_atr=p.trail_atr)
     print(f"Parameter: {p}")
+    if a.vol_target:
+        ann = 252 if a.market == "idx" else 365 * 86400 / pd.Timedelta(a.timeframe.replace("d", "D")).total_seconds()
+        lr = (data["close"] / data["close"].shift()).apply(math.log)
+        data["vol_ann"] = (lr ** 2).ewm(alpha=0.06, adjust=False).mean() ** 0.5 * math.sqrt(ann)
+        print(f"Vol target     : {a.vol_target:.0%} per tahun (volatilitas EWMA sekarang {data['vol_ann'].iloc[-1]:.0%})")
 
     trades, eq, bh, exposure, received, events = simulate(
         data, fee_buy=fee_buy, fee_sell=fee_sell, cash0=a.cash, lot_size=lot, start=start, end=end,
-        dividends=a.dividends, div_tax=a.div_tax, **stops)
+        dividends=a.dividends, div_tax=a.div_tax, vol_target=a.vol_target, **stops)
     report_signals(trades, eq, bh, exposure, a.cash)
     if a.market == "idx":
         report_dividends(received, events, a.dividends, a.div_tax)

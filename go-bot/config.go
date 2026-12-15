@@ -30,6 +30,7 @@ type Config struct {
 	TelegramChatID string
 	EMA            StrategyParams
 	Trend          TrendParams
+	VolTarget      float64
 	DCAAmount      float64       // quote currency per DCA buy
 	DCAEvery       time.Duration // time between DCA buys
 }
@@ -75,6 +76,7 @@ func LoadConfig(envPath string, overrides map[string]string) (*Config, error) {
 			ATRLen:      e.getInt("ATR_LEN", 14),
 			TrailATR:    e.getFloat("TRAIL_ATR", 3.0),
 		},
+		VolTarget: e.getFloat("VOL_TARGET", 0),
 		DCAAmount: e.getFloat("DCA_AMOUNT", 100_000),
 		DCAEvery:  time.Duration(e.getInt("DCA_EVERY_DAYS", 7)) * 24 * time.Hour,
 	}
@@ -97,6 +99,8 @@ func LoadConfig(envPath string, overrides map[string]string) (*Config, error) {
 		return nil, fmt.Errorf("PAPER_CASH dan MIN_ORDER_COST tidak boleh negatif")
 	case c.AmountDecimals < 0 || c.AmountDecimals > 12 || c.PriceDecimals < 0 || c.PriceDecimals > 12:
 		return nil, fmt.Errorf("AMOUNT_DECIMALS dan PRICE_DECIMALS harus 0-12")
+	case c.VolTarget < 0 || c.VolTarget > 5:
+		return nil, fmt.Errorf("VOL_TARGET harus antara 0 (mati) dan 5; contoh 0.6 = 60%% per tahun")
 	}
 
 	switch c.StrategyName {
